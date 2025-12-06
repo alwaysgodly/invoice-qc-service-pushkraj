@@ -1,0 +1,210 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Invoice QC Console</title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+    <style>
+        .error-tag { font-size: 0.8em; }
+        .spinner-border { width: 1rem; height: 1rem; }
+    </style>
+</head>
+<body class="bg-light">
+
+<div class="container py-5">
+    <h1 class="mb-4">Invoice QC Console</h1>
+    
+    <div class="row mb-4">
+        <div class="col-md-6">
+            <div class="card">
+                <div class="card-header">Upload PDFs</div>
+                <div class="card-body">
+                    <div class="mb-3">
+                        <label for="pdfFiles" class="form-label">Select PDF Invoices</label>
+                        <input class="form-control" type="file" id="pdfFiles" multiple accept=".pdf">
+                    </div>
+                    <button class="btn btn-primary" onclick="uploadPdfs()" id="btnUpload">
+                        <span id="spinnerUpload" class="spinner-border spinner-border-sm d-none" role="status"></span>
+                        Process & Validate
+                    </button>
+                </div>
+            </div>
+        </div>
+        <div class="col-md-6">
+            <div class="card">
+                <div class="card-header">Paste JSON</div>
+                <div class="card-body">
+                    <div class="mb-3">
+                        <label for="jsonInput" class="form-label">Paste Invoice JSON List</label>
+                        <textarea class="form-control" id="jsonInput" rows="3" placeholder='[{"invoice_number": "..."}]'></textarea>
+                    </div>
+                    <button class="btn btn-secondary" onclick="validateJson()" id="btnJson">
+                        <span id="spinnerJson" class="spinner-border spinner-border-sm d-none" role="status"></span>
+                        Validate JSON
+                    </button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div id="resultsSection" class="d-none">
+        <div class="d-flex justify-content-between align-items-center mb-3">
+            <h3>Results</h3>
+            <div class="form-check form-switch">
+                <input class="form-check-input" type="checkbox" id="showInvalidOnly" onchange="filterResults()">
+                <label class="form-check-label" for="showInvalidOnly">Show Invalid Only</label>
+            </div>
+        </div>
+
+        <div class="row mb-3">
+            <div class="col-md-3">
+                <div class="card bg-light">
+                    <div class="card-body text-center">
+                        <h5 class="card-title text-muted">Total</h5>
+                        <p class="card-text display-6" id="statTotal">0</p>
+                    </div>
+                </div>
+            </div>
+            <div class="col-md-3">
+                <div class="card text-white bg-success">
+                    <div class="card-body text-center">
+                        <h5 class="card-title">Valid</h5>
+                        <p class="card-text display-6" id="statValid">0</p>
+                    </div>
+                </div>
+            </div>
+            <div class="col-md-3">
+                <div class="card text-white bg-danger">
+                    <div class="card-body text-center">
+                        <h5 class="card-title">Invalid</h5>
+                        <p class="card-text display-6" id="statInvalid">0</p>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <div class="table-responsive bg-white rounded shadow-sm">
+            <table class="table table-hover mb-0">
+                <thead class="table-light">
+                    <tr>
+                        <th>Invoice ID</th>
+                        <th>Status</th>
+                        <th>Errors</th>
+                    </tr>
+                </thead>
+                <tbody id="resultsTableBody">
+                    <!-- Rows injected here -->
+                </tbody>
+            </table>
+        </div>
+    </div>
+</div>
+
+<script>
+let currentResults = [];
+
+async function uploadPdfs() {
+    const fileInput = document.getElementById('pdfFiles');
+    if (fileInput.files.length === 0) return alert("Select files first");
+
+    setLoading('Upload', true);
+    
+    const formData = new FormData();
+    for (const file of fileInput.files) {
+        formData.append('files', file);
+    }
+
+    try {
+        const response = await fetch('/extract-and-validate-pdfs', {
+            method: 'POST',
+            body: formData
+        });
+        const data = await response.json();
+        renderResults(data.validation_results);
+    } catch (e) {
+        alert("Error: " + e.message);
+    } finally {
+        setLoading('Upload', false);
+    }
+}
+
+async function validateJson() {
+    const jsonStr = document.getElementById('jsonInput').value;
+    if (!jsonStr) return alert("Paste JSON first");
+
+    let jsonData;
+    try {
+        jsonData = JSON.parse(jsonStr);
+    } catch (e) {
+        return alert("Invalid JSON format");
+    }
+
+    setLoading('Json', true);
+
+    try {
+        const response = await fetch('/validate-json', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(jsonData)
+        });
+        const data = await response.json();
+        renderResults(data); // data is the validation result object directly
+    } catch (e) {
+        alert("Error: " + e.message);
+    } finally {
+        setLoading('Json', false);
+    }
+}
+
+function renderResults(results) {
+    currentResults = results.details;
+    
+    // Stats
+    document.getElementById('statTotal').innerText = results.summary.total_invoices;
+    document.getElementById('statValid').innerText = results.summary.valid_invoices;
+    document.getElementById('statInvalid').innerText = results.summary.invalid_invoices;
+    
+    document.getElementById('resultsSection').classList.remove('d-none');
+    filterResults();
+}
+
+function filterResults() {
+    const showInvalidOnly = document.getElementById('showInvalidOnly').checked;
+    const tbody = document.getElementById('resultsTableBody');
+    tbody.innerHTML = '';
+
+    const filtered = showInvalidOnly 
+        ? currentResults.filter(r => !r.is_valid) 
+        : currentResults;
+
+    filtered.forEach(r => {
+        const tr = document.createElement('tr');
+        const statusBadge = r.is_valid 
+            ? '<span class="badge bg-success">Valid</span>' 
+            : '<span class="badge bg-danger">Invalid</span>';
+        
+        const errors = r.errors.map(e => 
+            `<span class="badge bg-secondary error-tag me-1">${e}</span>`
+        ).join('');
+
+        tr.innerHTML = `
+            <td>${r.invoice_id}</td>
+            <td>${statusBadge}</td>
+            <td>${errors || '-'}</td>
+        `;
+        tbody.appendChild(tr);
+    });
+}
+
+function setLoading(type, isLoading) {
+    const btn = document.getElementById('btn' + type);
+    const spinner = document.getElementById('spinner' + type);
+    btn.disabled = isLoading;
+    if (isLoading) spinner.classList.remove('d-none');
+    else spinner.classList.add('d-none');
+}
+</script>
+
+</body>
+</html>
